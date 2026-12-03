@@ -19,6 +19,7 @@ use Monarc\FrontOffice\Table;
 use Monarc\Core\Exception\Exception;
 use Monarc\Core\Scenario\Contract\AnalysisRegistryProjection;
 use Monarc\Core\Scenario\Feature\ScenarioCapability;
+use Monarc\FrontOffice\Scenario\Service\ScenarioLaunchAccessService;
 use Monarc\FrontOffice\CronTask\Service\CronTaskService;
 use Throwable;
 
@@ -700,7 +701,8 @@ class AnrService
             'permittedActions' => AnalysisRegistryProjection::getPermittedActions(
                 $anr->getAnalysisType(),
                 $this->scenarioCapability->isEnabled()
-            ),
+            ) + ['previewMigration' => $this->scenarioCapability->isEnabled()
+                && ScenarioLaunchAccessService::isPreviewSource($anr, $userAnr)],
             'creator' => $anr->getCreator(),
             'createdAt' => $anr->getCreatedAt()->format('d/m/Y H:i'),
             'language' => $anr->getLanguage(),

@@ -1,4 +1,9 @@
 <?php declare(strict_types=1);
+/**
+ * @link      https://github.com/monarc-project for the canonical source repository
+ * @copyright Copyright (c) 2016-2026 Luxembourg House of Cybersecurity LHC.lu - Licensed under GNU Affero GPL v3
+ * @license   MONARC is licensed under GNU Affero General Public License version 3
+ */
 
 namespace Monarc\FrontOffice\Scenario\Table;
 
@@ -40,7 +45,8 @@ final class LegacyBridgeTable
         string $office,
         string $returnPath,
         string $expiresAt,
-        string $legacyToken
+        string $legacyToken,
+        string $audience = 'scenario-ui'
     ): void {
         $this->connection->insert('scenario_legacy_handoffs', [
             'code_digest' => hash('sha256', $code),
@@ -48,7 +54,7 @@ final class LegacyBridgeTable
             'user_id' => $userId,
             'anr_id' => $anrId,
             'office' => $office,
-            'audience' => 'scenario-ui',
+            'audience' => $audience,
             'return_path' => $returnPath,
             'expires_at' => $expiresAt,
             // The source token never leaves the authenticated legacy request.
@@ -68,7 +74,8 @@ final class LegacyBridgeTable
         string $session,
         string $sessionExpiresAt,
         string $scenarioCurrentAt,
-        string $legacyCurrentAt
+        string $legacyCurrentAt,
+        string $purpose = 'scenario'
     ): ?array {
         $transactionStarted = false;
         try {
@@ -82,6 +89,8 @@ final class LegacyBridgeTable
                 || $row['consumed_at']
                 || $row['expires_at'] <= $scenarioCurrentAt
                 || $row['audience'] !== $audience
+                || $audience !== ($purpose === 'migration-preview' ? 'scenario-migration-preview' : 'scenario-ui')
+                || $row['office'] !== 'frontoffice'
                 || strlen($row['legacy_token_digest']) !== 64
                 || !hash_equals($row['nonce_digest'], hash('sha256', $nonce))
             ) {
@@ -104,7 +113,7 @@ final class LegacyBridgeTable
                 'SELECT ut.id FROM users u '
                 . 'INNER JOIN user_tokens ut ON ut.user_id = u.id '
                 . 'WHERE u.id = ? AND u.status = 1 AND SHA2(ut.token, 256) = ? '
-                . 'AND ut.date_end > ? AND ' . $this->analysisAccessSqlCondition('u.id', '?')
+                . 'AND ut.date_end > ? AND ' . $this->analysisAccessSqlCondition('u.id', '?', $purpose)
                 . 'LIMIT 1 FOR UPDATE',
                 [$row['user_id'], $row['legacy_token_digest'], $legacyCurrentAt, $row['anr_id'], $row['anr_id']]
             );
@@ -120,6 +129,7 @@ final class LegacyBridgeTable
                 'user_id' => $row['user_id'],
                 'anr_id' => $row['anr_id'],
                 'office' => $row['office'],
+                'purpose' => $purpose,
                 // This is a hard Scenario-session lifetime. The source token
                 // retains its normal sliding MONARC lifetime on resolve.
                 'expires_at' => $sessionExpiresAt,
@@ -153,7 +163,8 @@ final class LegacyBridgeTable
     public function refreshActiveSession(
         string $session,
         string $legacyTokenExpiresAt,
-        string $scenarioCurrentAt
+        string $scenarioCurrentAt,
+        string $purpose = 'scenario'
     ): ?array {
         $transactionStarted = false;
         try {
@@ -165,11 +176,14 @@ final class LegacyBridgeTable
                 . 'INNER JOIN users u ON u.id = ss.user_id AND u.status = 1 '
                 . 'INNER JOIN user_tokens ut ON ut.user_id = u.id '
                 . 'AND SHA2(ut.token, 256) = ss.legacy_token_digest '
-                . 'WHERE ss.session_digest = ? AND ss.revoked_at IS NULL '
+                . 'WHERE ss.session_digest = ? AND ss.purpose = ? AND ss.office = \'frontoffice\' AND ss.revoked_at IS NULL '
                 . 'AND ss.expires_at > ? AND '
-                . $this->analysisAccessSqlCondition('u.id', 'ss.anr_id')
+                . $this->analysisAccessSqlCondition('u.id', 'ss.anr_id', $purpose)
+                . ($purpose === 'migration-preview' ? ' AND ut.date_end > ? ' : ' ')
                 . 'LIMIT 1 FOR UPDATE',
-                [hash('sha256', $session), $scenarioCurrentAt]
+                $purpose === 'migration-preview'
+                    ? [hash('sha256', $session), $purpose, $scenarioCurrentAt, $scenarioCurrentAt]
+                    : [hash('sha256', $session), $purpose, $scenarioCurrentAt]
             );
             if (!$row) {
                 $this->connection->rollBack();
@@ -199,12 +213,12 @@ final class LegacyBridgeTable
         }
     }
 
-    public function revokeSession(string $session): void
+    public function revokeSession(string $session, ?string $purpose = null): void
     {
         $this->connection->update(
             'scenario_sessions',
             ['revoked_at' => gmdate('Y-m-d H:i:s')],
-            ['session_digest' => hash('sha256', $session)]
+            ['session_digest' => hash('sha256', $session)] + ($purpose === null ? [] : ['purpose' => $purpose])
         );
     }
 
@@ -220,8 +234,17 @@ final class LegacyBridgeTable
      * An active linked supervisor has the same Scenario analysis read access
      * as a user with an explicit users_anrs record.
      */
-    private function analysisAccessSqlCondition(string $userId, string $anrId): string
+    private function analysisAccessSqlCondition(string $userId, string $anrId, string $purpose = 'scenario'): string
     {
+        if ($purpose === 'migration-preview') {
+            // Preview requires full-analysis read access; supervisor-only delegated access is narrower.
+            return '(EXISTS (SELECT 1 FROM users_anrs ua '
+                . sprintf('WHERE ua.user_id = %s AND ua.anr_id = %s)', $userId, $anrId)
+                . ' AND EXISTS (SELECT 1 FROM anrs source '
+                . sprintf("WHERE source.id = %s AND source.analysis_type = 'asset' AND source.status = 1 ", $anrId)
+                . 'AND NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.anr_id = source.id)))';
+        }
+
         return '(EXISTS (SELECT 1 FROM users_anrs ua '
             . sprintf('WHERE ua.user_id = %s AND ua.anr_id = %s)', $userId, $anrId)
             . ' OR EXISTS (SELECT 1 FROM anr_supervisors supervisor '

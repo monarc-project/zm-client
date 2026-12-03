@@ -173,7 +173,8 @@ class AnrValidationMiddleware implements MiddlewareInterface
     private function isPostAuthorizedForRoute(string $routeName, string $method)
     {
         return $method === Request::METHOD_POST
-            && ($routeName === 'monarc_api_global_client_anr/export' // export ANR
+            && ($routeName === 'scenario_v1_migration_proposal' // read-only projection, no plan/target writes
+                || $routeName === 'monarc_api_global_client_anr/export' // export ANR
                 || $routeName === 'monarc_api_global_client_anr/instance_export' // export Instance
                 || $routeName === 'monarc_api_global_client_anr/objects_export' // export Object
                 || $routeName === 'monarc_api_global_client_anr/deliverable' // generate Report

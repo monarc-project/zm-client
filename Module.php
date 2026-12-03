@@ -177,6 +177,8 @@ class Module
     {
         $routeMatch = $mvcEvent->getRouteMatch();
         if ($routeMatch === null || !in_array($routeMatch->getMatchedRouteName(), [
+            'scenario_v1_migration_source',
+            'scenario_v1_migration_proposal',
             'scenario_v1_anr_analysis',
             'scenario_v1_anr_method_context',
             'scenario_v1_anr_reviews',
@@ -241,7 +243,10 @@ class Module
         if ($authentication->authenticate(
             $session->getFieldValue(),
             $serviceToken->getFieldValue(),
-            $anrId === null ? null : (int) $anrId
+            $anrId === null ? null : (int) $anrId,
+            in_array($routeMatch->getMatchedRouteName(), [
+                'scenario_v1_migration_source', 'scenario_v1_migration_proposal',
+            ], true) ? 'migration-preview' : 'scenario'
         )) {
             return null;
         }

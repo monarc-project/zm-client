@@ -427,6 +427,62 @@ return [
                     ],
                 ],
             ],
+            'scenario_v1_migration_auth_issue' => [
+                'type' => 'literal',
+                'options' => [
+                    'route' => '/api/scenario/v1/migration-preview/auth/issue',
+                    'defaults' => ['controller' => Scenario\Controller\ApiScenarioAuthBridgeController::class],
+                ],
+            ],
+            'scenario_v1_migration_auth_consume' => [
+                'type' => 'literal',
+                'options' => [
+                    'route' => '/api/scenario/v1/migration-preview/auth/consume',
+                    'defaults' => ['controller' => Scenario\Controller\ApiScenarioAuthBridgeController::class],
+                ],
+            ],
+            'scenario_v1_migration_auth_resolve' => [
+                'type' => 'literal',
+                'options' => [
+                    'route' => '/api/scenario/v1/migration-preview/auth/resolve',
+                    'defaults' => ['controller' => Scenario\Controller\ApiScenarioAuthBridgeController::class],
+                ],
+            ],
+            'scenario_v1_migration_auth_revoke' => [
+                'type' => 'literal',
+                'options' => [
+                    'route' => '/api/scenario/v1/migration-preview/auth/revoke',
+                    'defaults' => ['controller' => Scenario\Controller\ApiScenarioAuthBridgeController::class],
+                ],
+            ],
+            'scenario_v1_migration_source' => [
+                'type' => 'segment',
+                'options' => [
+                    'route' => '/api/scenario/v1/anrs/:anrid/migration-preview/source',
+                    'constraints' => ['anrid' => '[0-9]+'],
+                    'defaults' => [
+                        'controller' => PipeSpec::class,
+                        'middleware' => new PipeSpec(
+                            AnrValidationMiddleware::class,
+                            Scenario\Controller\ApiMigrationPreviewController::class,
+                        ),
+                    ],
+                ],
+            ],
+            'scenario_v1_migration_proposal' => [
+                'type' => 'segment',
+                'options' => [
+                    'route' => '/api/scenario/v1/anrs/:anrid/migration-preview/proposal',
+                    'constraints' => ['anrid' => '[0-9]+'],
+                    'defaults' => [
+                        'controller' => PipeSpec::class,
+                        'middleware' => new PipeSpec(
+                            AnrValidationMiddleware::class,
+                            Scenario\Controller\ApiMigrationPreviewController::class,
+                        ),
+                    ],
+                ],
+            ],
             'scenario_v1_auth_bridge_issue' => [
                 'type' => 'literal',
                 'options' => [
@@ -1902,6 +1958,7 @@ return [
                 return new Scenario\Controller\ApiScenarioHealthController($container->get(ScenarioCapability::class));
             },
             Scenario\Controller\ApiScenarioReadyController::class => AutowireFactory::class,
+            Scenario\Controller\ApiMigrationPreviewController::class => AutowireFactory::class,
             Scenario\Controller\ApiScenarioAuthBridgeController::class => AutowireFactory::class,
             Scenario\Controller\ApiScenarioAnalysisController::class => AutowireFactory::class,
             Scenario\Controller\ApiScenarioMethodContextController::class => AutowireFactory::class,
@@ -2102,6 +2159,7 @@ return [
             Table\UserTokenTable::class => ClientEntityManagerFactory::class,
             Table\VulnerabilityTable::class => ClientEntityManagerFactory::class,
             CronTask\Table\CronTaskTable::class => ClientEntityManagerFactory::class,
+            Scenario\Table\MigrationPreviewSourceTable::class => ClientEntityManagerFactory::class,
             Scenario\Table\LegacyBridgeTable::class => ClientEntityManagerFactory::class,
             Scenario\Table\ScenarioAnalysisTable::class => ClientEntityManagerFactory::class,
             Scenario\Table\ScenarioCriteriaDefinitionTable::class => ClientEntityManagerFactory::class,
@@ -2199,6 +2257,7 @@ return [
             Import\Processor\RiskSourceImportProcessor::class => AutowireFactory::class,
 
             /* Scenario services. */
+            Scenario\Service\MigrationPreviewService::class => AutowireFactory::class,
             Scenario\Service\LegacyBridgeService::class => ReflectionBasedAbstractFactory::class,
             Scenario\Service\ScenarioAuthenticationService::class => AutowireFactory::class,
             Scenario\Service\ScenarioReadinessService::class => AutowireFactory::class,
@@ -2509,6 +2568,12 @@ return [
         // These routes authenticate within ApiScenarioAuthBridgeController.  They must bypass
         // route-level RBAC so a legacy MONARC token (issue) or the private service token
         // (consume/resolve/revoke) can be evaluated by that controller.
+        'scenario_v1_migration_auth_issue',
+        'scenario_v1_migration_auth_consume',
+        'scenario_v1_migration_auth_resolve',
+        'scenario_v1_migration_auth_revoke',
+        'scenario_v1_migration_source',
+        'scenario_v1_migration_proposal',
         'scenario_v1_auth_bridge_issue',
         'scenario_v1_auth_bridge_consume',
         'scenario_v1_auth_session_resolve',

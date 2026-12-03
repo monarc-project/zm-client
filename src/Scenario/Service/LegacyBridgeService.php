@@ -18,6 +18,10 @@ use Monarc\FrontOffice\Table\UserTokenTable;
 /** Persists opaque, one-time bridge records; legacy tokens and raw codes are never stored. */
 final class LegacyBridgeService
 {
+    public const PURPOSE_WORKSPACE = 'scenario';
+    public const PURPOSE_PREVIEW = 'migration-preview';
+    public const PREVIEW_AUDIENCE = 'scenario-migration-preview';
+    public const PREVIEW_RETURN_PATH = '/scenario/migration-preview/source';
     private const OFFICE = 'frontoffice';
 
     private const DEFAULT_SESSION_TTL_MINUTES = 480;
@@ -57,6 +61,15 @@ final class LegacyBridgeService
         }
 
         return match ($path) {
+            '/api/scenario/v1/migration-preview/auth/issue',
+            '/api/scenario/v1/migration-preview/auth/consume',
+            '/api/scenario/v1/migration-preview/auth/resolve',
+            '/api/scenario/v1/migration-preview/auth/revoke' => $this->previewRequest(
+                $path,
+                $data,
+                $legacyToken,
+                $serviceToken
+            ),
             '/api/scenario/v1/auth/bridge/consume' => $this->consumeRequest($data, $serviceToken),
             '/api/scenario/v1/auth/session/resolve' => $this->resolveRequest($data, $serviceToken),
             '/api/scenario/v1/auth/session/revoke' => $this->revokeRequest($data, $serviceToken),
@@ -65,7 +78,7 @@ final class LegacyBridgeService
         };
     }
 
-    public function issue(array $data, string $token): array
+    public function issue(array $data, string $token, string $purpose = self::PURPOSE_WORKSPACE): array
     {
         $userToken = $this->userTokenTable->findByToken($token);
         if ($userToken === null || $userToken->getDateEnd() <= $this->utcDateTime()) {
@@ -86,7 +99,9 @@ final class LegacyBridgeService
             );
         }
 
-        if (!$this->scenarioLaunchAccessService->canOpen($user, $anrId)) {
+        if (!($purpose === self::PURPOSE_PREVIEW
+            ? $this->scenarioLaunchAccessService->canPreviewMigration($user, $anrId)
+            : $this->scenarioLaunchAccessService->canOpen($user, $anrId))) {
             throw new ScenarioHandoffException(
                 'scenario_access_forbidden',
                 403,
@@ -104,7 +119,8 @@ final class LegacyBridgeService
             self::OFFICE,
             $data['returnPath'],
             $expires,
-            $token
+            $token,
+            $purpose === self::PURPOSE_PREVIEW ? self::PREVIEW_AUDIENCE : 'scenario-ui'
         );
 
         return [
@@ -115,7 +131,7 @@ final class LegacyBridgeService
     }
 
     /** @return array<string, int|string> */
-    public function consume(array $data): array
+    public function consume(array $data, string $purpose = self::PURPOSE_WORKSPACE): array
     {
         $session = bin2hex(random_bytes(32));
         $expires = $this->utcExpiry(sprintf('+%d minutes', $this->sessionTtlMinutes));
@@ -126,7 +142,8 @@ final class LegacyBridgeService
             $session,
             $expires,
             $this->utcNow(),
-            $this->utcNow()
+            $this->utcNow(),
+            $purpose
         );
         if ($handoff === null) {
             throw new \RuntimeException('Invalid Scenario handoff');
@@ -138,14 +155,16 @@ final class LegacyBridgeService
             'anrId' => $handoff['anrId'],
             'office' => $handoff['office'],
             'expiresAt' => $this->utcTimestamp($handoff['expiresAt']),
+            'purpose' => $purpose,
         ];
     }
 
     /** @return array<string, int|string>|null */
-    public function resolve(string $session): ?array
+    public function resolve(string $session, string $purpose = self::PURPOSE_WORKSPACE): ?array
     {
-        if (!$this->scenarioCapability->isEnabled()) {
-            $this->legacyBridgeTable->revokeSession($session);
+        if (!$this->scenarioCapability->isEnabled()
+            || ($purpose === self::PURPOSE_PREVIEW && !ScenarioLaunchAccessService::migrationPreviewEnabled())) {
+            $this->legacyBridgeTable->revokeSession($session, $purpose);
 
             return null;
         }
@@ -153,10 +172,11 @@ final class LegacyBridgeService
         $row = $this->legacyBridgeTable->refreshActiveSession(
             $session,
             $this->utcExpiry(sprintf('+%d minutes', $this->authTtlMinutes)),
-            $this->utcNow()
+            $this->utcNow(),
+            $purpose
         );
         if ($row === null) {
-            $this->legacyBridgeTable->revokeSession($session);
+            $this->legacyBridgeTable->revokeSession($session, $purpose);
 
             return null;
         }
@@ -166,6 +186,7 @@ final class LegacyBridgeService
             'anrId' => (int) $row['anr_id'],
             'office' => $row['office'],
             'expiresAt' => $this->utcTimestamp($row['expires_at']),
+            'purpose' => $purpose,
         ];
     }
 
@@ -180,11 +201,51 @@ final class LegacyBridgeService
      *
      * @return array<string, int|string>|null
      */
-    public function resolveInternalSession(string $session, ?string $serviceToken): ?array
-    {
+    public function resolveInternalSession(
+        string $session,
+        ?string $serviceToken,
+        string $purpose = self::PURPOSE_WORKSPACE
+    ): ?array {
         $this->assertInternalCaller($serviceToken);
 
-        return $this->resolve($session);
+        return $this->resolve($session, $purpose);
+    }
+
+    private function previewRequest(string $path, array $data, ?string $token, ?string $serviceToken): array
+    {
+        if (!ScenarioLaunchAccessService::migrationPreviewEnabled() || !$this->scenarioCapability->isEnabled()) {
+            throw new ScenarioHandoffException('preview_unavailable', 404, 'Migration preview is unavailable.');
+        }
+        if ($path === '/api/scenario/v1/migration-preview/auth/issue') {
+            LegacyHandoffRequestValidator::issue($data, self::PREVIEW_RETURN_PATH);
+            if ($token === null || $token === '') {
+                throw new ScenarioHandoffException('legacy_session_expired', 401, 'Please sign in again.');
+            }
+
+            return $this->issue($data, $token, self::PURPOSE_PREVIEW);
+        }
+        $this->assertInternalCaller($serviceToken);
+        if ($path === '/api/scenario/v1/migration-preview/auth/consume') {
+            LegacyHandoffRequestValidator::consume($data, self::PREVIEW_AUDIENCE);
+
+            return $this->consume($data, self::PURPOSE_PREVIEW);
+        }
+        LegacyHandoffRequestValidator::session($data);
+        if ($path === '/api/scenario/v1/migration-preview/auth/revoke') {
+            // Purpose-check before revocation prevents this endpoint accepting workspace credentials.
+            if ($this->resolve($data['session'], self::PURPOSE_PREVIEW) === null) {
+                throw new \RuntimeException('Invalid migration preview session');
+            }
+            $this->revoke($data['session']);
+
+            return [];
+        }
+        $resolved = $this->resolve($data['session'], self::PURPOSE_PREVIEW);
+        if ($resolved === null) {
+            throw new \RuntimeException('Invalid migration preview session');
+        }
+
+        return $resolved;
     }
 
     public function revokeUserSessions(int $userId): void
